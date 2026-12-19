@@ -1,0 +1,51 @@
+# geto（limn123 版）
+
+Fork 自 [xiajin88/geto](https://github.com/xiajin88/geto)（NodeProtocol v1.8.16）。原有功能全部保留，只做增补。
+
+## 一键运行（root）
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/limn123/geto/main/install.sh)
+```
+
+装好后关掉 SSH 再登录，输入 `geto` 可再次调出菜单。
+
+## 菜单
+
+```
+安装（可共存，一次装一种）
+  1) VLESS + TCP + Reality + Vision     直连（最推荐）
+  2) VLESS + XHTTP + Reality            直连（新传输）
+  3) Hysteria2                          UDP 加速
+  4) Shadowsocks 2022                   轻量
+  5) SOCKS5 明文 + 账号密码             指纹浏览器
+  6) VMess + WS                         直连（抗墙弱）
+中转
+  7) 添加中转（粘贴节点链接）
+管理
+  8) 查看配置 / 重新输出链接、二维码、Clash
+  9) 卸载
+安全（本版新增）
+ 10) 安全更新：关闭 MPTCP / 升级 Xray / 检查系统更新
+ 11) 端口加固：SOCKS5 和订阅端口只允许本机访问（给 AegisRoute 用）
+ 12) 撤销端口加固（SOCKS5 要给指纹浏览器直连时）
+  0) 退出
+```
+
+**给 AegisRoute 用的服务器**：依次选 `1` → `5` → `10` → `11` → `0`（每步出现提问直接回车）。
+**给指纹浏览器直连 SOCKS5 的服务器**：选 `1` → `5` → `10` → `0`，**不要**选 11。
+
+## 相对上游的改动
+
+| 改动 | 说明 |
+|---|---|
+| 菜单 10「安全更新」 | 关闭内核 MPTCP（2026-10 曝出 Linux 内核 IPv4 MPTCP 远程提权漏洞，Go 程序默认开 MPTCP），写入 `/etc/sysctl.d/99-np-no-mptcp.conf` 重启后保持；Xray 低于 v26.10.31（官方紧急安全修复版）就升级到最新版，升级前备份，配置检查不过或起不来自动回滚，连不上 GitHub 不改动；检查系统待装更新并提示（不自动升级系统）。 |
+| 菜单 11「端口加固」 | 自动找出明文 SOCKS5 端口和 http 明文订阅端口，改成只允许服务器本机访问（raw 表 PREROUTING，TCP+UDP，IPv4+IPv6）；外部连不上，经 Reality 进来再连 SOCKS5 不受影响；登记开机任务，重启后自动恢复；可重复运行。 |
+| 菜单 12「撤销端口加固」 | 删除上面的规则、开机任务和脚本。 |
+| Clash 配置补 `support-x25519mlkem768: true` | 新版 Xray 的 Reality 需要 X25519MLKEM768，mihomo / Clash Verge 不加这项会一直 `REALITY authentication failed`。所有生成 Clash 配置的地方（安装输出、订阅文件、中转）都已补上。 |
+| 网络调优时顺带关闭 MPTCP | 装任意节点时自动执行。 |
+| 已装的 Xray 太旧时自动升级 | 装新节点时如果发现已有 Xray 低于 v26.10.31，会先安全升级（带回滚）。 |
+| 自身下载地址 | 服务器上的 `geto` 命令从本仓库获取。 |
+| 版本号 | `1.8.16-np1` |
+
+上游代码中原有的逻辑未做修改。

@@ -2,7 +2,8 @@
 # NodeProtocol v1.8.16
 # Ubuntu / Debian / CentOS 一键节点（IP 直连，无域名/CDN）
 #
-#   bash <(curl -fsSL https://你的地址/install.sh)
+#   bash <(curl -fsSL https://raw.githubusercontent.com/limn123/geto/main/install.sh)
+#   （fork 自 xiajin88/geto，增补：安全更新 / 端口加固 / Clash 配置补 mlkem）
 #   装好后: geto
 #
 # 仅安装到你自己的 VPS。必须用 bash <(curl ...)，不要用 curl | bash。
@@ -20,13 +21,13 @@ fi
 
 export PYTHONIOENCODING=utf-8
 export PYTHONUTF8=1
-NP_VERSION="1.8.16"
+NP_VERSION="1.8.16-np1"
 VERSION="$NP_VERSION"
 NODE_HOME="/usr/local/nodeprotocol"
 NP_SELF_URLS=(
-    "https://raw.githubusercontent.com/xiajin88/geto/main/install.sh"
-    "https://cdn.jsdelivr.net/gh/xiajin88/geto@main/install.sh"
-    "https://github.com/xiajin88/geto/raw/main/install.sh"
+    "https://raw.githubusercontent.com/limn123/geto/main/install.sh"
+    "https://cdn.jsdelivr.net/gh/limn123/geto@main/install.sh"
+    "https://github.com/limn123/geto/raw/main/install.sh"
 )
 META_DIR="$NODE_HOME/meta"
 CLASH_DIR="$NODE_HOME/clash"
@@ -299,6 +300,7 @@ EOF
     sysctl -p /etc/sysctl.d/99-nodeprotocol-net.conf >/dev/null 2>&1 || sysctl --system >/dev/null 2>&1 || true
     sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
     sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
+    np_disable_mptcp quiet
     local _rp
     for _rp in /proc/sys/net/ipv4/conf/*/rp_filter; do
         [[ -f "$_rp" ]] || continue
@@ -1070,6 +1072,7 @@ install_xray() {
     chown nobody:nobody /var/log/xray /var/log/xray/access.log /var/log/xray/error.log 2>/dev/null || true
     if [[ -x "$XRAY_BIN" ]]; then
         ok "Xray 已安装: $($XRAY_BIN version 2>/dev/null | head -n1)"
+        np_xray_upgrade_if_old || true
         return 0
     fi
     echo "======== 正在安装 Xray，下方滚动输出属于正常，请等待 ========"
@@ -1473,6 +1476,7 @@ def clash_from_link(link, name, server, port):
             lines.append("    reality-opts:")
             lines.append("      public-key: %s" % o.get("pbk"))
             lines.append("      short-id: %s" % (o.get("sid") or ""))
+            lines.append("      support-x25519mlkem768: true")
         if net == "ws":
             lines.append("    ws-opts:")
             lines.append("      path: %s" % (o.get("path") or "/"))
@@ -1565,6 +1569,7 @@ def clash_from_link(link, name, server, port):
             lines.append("    reality-opts:")
             lines.append("      public-key: %s" % (p.get("pbk") or ""))
             lines.append("      short-id: %s" % (p.get("sid") or ""))
+            lines.append("      support-x25519mlkem768: true")
         if net == "ws":
             lines.append("    ws-opts:")
             lines.append("      path: %s" % (p.get("path") or "/"))
@@ -1820,6 +1825,7 @@ for tag in tags:
     reality-opts:
       public-key: {m['pbk']}
       short-id: {m['sid']}
+      support-x25519mlkem768: true
     xhttp-opts:
       host: {m['sni']}
       path: {m['path']}
@@ -1838,7 +1844,8 @@ for tag in tags:
     client-fingerprint: {m['fp']}
     reality-opts:
       public-key: {m['pbk']}
-      short-id: {m['sid']}"""
+      short-id: {m['sid']}
+      support-x25519mlkem768: true"""
         elif tag.startswith("vmess-ws"):
             host = m.get("host") or m.get("sni") or ""
             host_hdr = f"\n      headers:\n        Host: {host}" if host else ""
@@ -2171,6 +2178,7 @@ if tag.startswith("vless-xhttp"):
     print(f"  reality-opts:")
     print(f"    public-key: {m['pbk']}")
     print(f"    short-id: {m['sid']}")
+    print(f"    support-x25519mlkem768: true")
     print(f"  xhttp-opts:")
     print(f"    host: {m['sni']}")
     print(f"    path: {m['path']}")
@@ -2190,6 +2198,7 @@ elif tag.startswith("vless-reality"):
     print(f"  reality-opts:")
     print(f"    public-key: {m['pbk']}")
     print(f"    short-id: {m['sid']}")
+    print(f"    support-x25519mlkem768: true")
 elif tag.startswith("vmess-ws"):
     print(f"- name: {name}")
     print(f"  type: vmess")
@@ -2722,6 +2731,8 @@ EOF
     done
     print_nodes_with_sep "${done_tags[@]}"
     run_speedtest
+    echo
+    info "这台 SOCKS5 如果是给 AegisRoute 用（经 Reality 前置）：回菜单选 11 端口加固；给指纹浏览器直连则不要加固。"
 }
 
 install_vmess_ws() {
@@ -3166,6 +3177,186 @@ menu_uninstall() {
     fi
 }
 
+# ======================== 以下为 limn123/geto 增补：安全更新 / 端口加固 ========================
+# 上游：https://github.com/xiajin88/geto （本 fork 在其基础上增补，原有功能未改动）
+NP_MIN_XRAY="26.10.31"            # Xray 官方紧急安全修复版（2026-10 Linux 内核 IPv4 MPTCP 远程提权漏洞）
+NP_HARDEN_BIN="/usr/local/sbin/np-harden.sh"
+NP_MPTCP_CONF="/etc/sysctl.d/99-np-no-mptcp.conf"
+
+# 关闭内核 MPTCP（重启后也保持关闭）；参数 quiet 时成功不输出
+np_disable_mptcp() {
+    if sysctl -n net.mptcp.enabled >/dev/null 2>&1; then
+        sysctl -w net.mptcp.enabled=0 >/dev/null 2>&1 || true
+        mkdir -p /etc/sysctl.d
+        echo "net.mptcp.enabled = 0" > "$NP_MPTCP_CONF"
+        if [[ "$(sysctl -n net.mptcp.enabled 2>/dev/null)" == "0" ]]; then
+            [[ "${1:-}" == quiet ]] || ok "MPTCP 已关闭（重启后也保持关闭：$NP_MPTCP_CONF）"
+        else
+            warn "没能关闭 MPTCP"
+        fi
+    else
+        [[ "${1:-}" == quiet ]] || ok "这台服务器的内核没有 MPTCP，不受影响"
+    fi
+}
+
+_np_xray_ver() { "$XRAY_BIN" version 2>/dev/null | head -n1 | awk '{print $2}' | sed 's/^v//'; }
+_np_ver_ge() { [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" == "$2" ]]; }   # $1 >= $2 ?
+
+# Xray 低于 NP_MIN_XRAY 就升级到最新版：升级前备份；配置检查不过 / 起不来自动回滚；连不上 GitHub 不改动
+np_xray_upgrade_if_old() {
+    [[ -x "$XRAY_BIN" ]] || { warn "没找到 Xray，跳过（先装一个节点）"; return 0; }
+    local old new bak inst was_active=0
+    old="$(_np_xray_ver)"
+    if [[ -n "$old" ]] && _np_ver_ge "$old" "$NP_MIN_XRAY"; then
+        ok "Xray v$old，已经是安全版本（≥ v$NP_MIN_XRAY）"
+        return 0
+    fi
+    warn "Xray v${old:-未知} 低于 v$NP_MIN_XRAY（官方紧急安全修复版），开始升级（代理会断几秒）"
+    inst="$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh 2>/dev/null)"
+    if [[ -z "$inst" ]]; then
+        warn "下载 Xray 官方安装脚本失败（连不上 GitHub？），没有做任何改动，稍后再试"
+        return 1
+    fi
+    systemctl is-active --quiet xray && was_active=1
+    bak="$XRAY_BIN.bak-${old:-old}"
+    cp -p "$XRAY_BIN" "$bak"
+    [[ -f "$XRAY_CONF" ]] && cp -p "$XRAY_CONF" "$XRAY_CONF.bak-$(date +%Y%m%d%H%M%S)"
+    _np_rollback() {
+        warn "$1，回滚到 v${old:-旧版}"
+        cp -p "$bak" "$XRAY_BIN"
+        if [[ "$was_active" == 1 ]]; then
+            systemctl restart xray >/dev/null 2>&1
+            if systemctl is-active --quiet xray; then ok "已回滚，Xray 正常运行"; else warn "回滚后 Xray 仍没起来：systemctl status xray"; fi
+        else
+            ok "已回滚（升级前它本来就没在运行，保持不启动）"
+        fi
+    }
+    if ! bash -c "$inst" @ install >/tmp/np-xray-upgrade.log 2>&1; then
+        _np_rollback "官方安装脚本执行失败（日志：/tmp/np-xray-upgrade.log）"; return 1
+    fi
+    new="$(_np_xray_ver)"
+    if [[ -z "$new" ]] || ! _np_ver_ge "$new" "$NP_MIN_XRAY"; then
+        _np_rollback "升级后版本 v${new:-未知} 仍低于 v$NP_MIN_XRAY（日志：/tmp/np-xray-upgrade.log）"; return 1
+    fi
+    if [[ -f "$XRAY_CONF" ]] && ! "$XRAY_BIN" run -test -config "$XRAY_CONF" >/tmp/np-xray-test.log 2>&1; then
+        _np_rollback "新版 v$new 不认现在的配置（日志：/tmp/np-xray-test.log）"; return 1
+    fi
+    if [[ "$was_active" != 1 ]]; then
+        ok "Xray 已升级：v${old:-?} → v$new（升级前它本来就没在运行，所以不启动；旧程序备份：$bak）"
+        return 0
+    fi
+    systemctl restart xray >/dev/null 2>&1; sleep 2
+    if systemctl is-active --quiet xray; then
+        ok "Xray 已升级：v${old:-?} → v$new，运行正常（旧程序备份：$bak）"
+    else
+        _np_rollback "新版 v$new 启动失败"; return 1
+    fi
+}
+
+# 菜单 10：安全更新
+np_security_update() {
+    echo "== 1/3 关闭内核 MPTCP"
+    np_disable_mptcp
+    echo "== 2/3 检查 Xray 版本（要求 ≥ v$NP_MIN_XRAY）"
+    np_xray_upgrade_if_old || true
+    echo "== 3/3 检查系统更新"
+    echo "  当前内核：$(uname -r)"
+    local n=0
+    if command -v apt >/dev/null 2>&1; then
+        n="$(apt list --upgradable 2>/dev/null | grep -c upgradable || true)"
+        if [[ "${n:-0}" -gt 0 ]] 2>/dev/null; then
+            warn "有 $n 个系统更新没装（可能包含内核安全修复）。找个空档执行：apt update && apt upgrade -y && reboot"
+        else
+            ok "系统更新列表里没有待装项（很久没 apt update 的话结果可能不准）"
+        fi
+    elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
+        info "找个空档执行：yum update -y && reboot（会断开一两分钟）"
+    fi
+    [[ -f /var/run/reboot-required ]] && warn "系统提示需要重启才能用上新内核：找个空档执行 reboot"
+    ok "安全更新完成"
+}
+
+# 菜单 11：端口加固——明文 SOCKS5 端口 + http 明文订阅端口只允许本机访问（raw 表，geto 以后加的放行规则顶不掉）
+np_harden() {
+    mkdir -p "$(dirname "$NP_HARDEN_BIN")"
+    cat > "$NP_HARDEN_BIN" <<'NP_HARDEN_EOF'
+#!/bin/sh
+# np-harden.sh —— geto 装完「1) Reality」和「5) SOCKS5」后的一键加固
+# 作用：把「明文 SOCKS5 端口」和「http 明文订阅端口」改成只允许服务器本机访问。
+#   - 外部（包括防火墙探测）连不上这两个端口；
+#   - 经 Reality（加密）进到服务器、再在本机连 SOCKS5 不受影响（AegisRoute 的「前置 = Reality」就是这样走的）。
+# 端口自动识别：SOCKS5 端口读 xray 配置，订阅端口读 geto 的 sub.json；每台服务器不同也没关系。
+# 规则放在 raw 表 PREROUTING（比 geto 自己加的 INPUT 放行规则更早生效，以后再跑 geto 也顶不掉）。
+# 可重复运行；会登记开机任务，服务器重启后自动再加一次。
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+CONF=${NP_XRAY_CONF:-/usr/local/etc/xray/config.json}
+SUB=${NP_SUB_CONF:-/usr/local/nodeprotocol/sub.json}
+SELF=${NP_SELF:-/usr/local/sbin/np-harden.sh}
+
+SOCKS=$(python3 -c "import json,sys
+c=json.load(open(sys.argv[1]))
+print(' '.join(sorted({str(i['port']) for i in c.get('inbounds',[]) if i.get('protocol')=='socks'})))" "$CONF" 2>/dev/null)
+SUBP=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('port',''))" "$SUB" 2>/dev/null)
+
+drop() { # $1=iptables|ip6tables  $2=tcp|udp  $3=端口
+  command -v "$1" >/dev/null 2>&1 || return 0
+  # 有的 iptables 版本在规则已存在时会把它打印出来，这里连同正常输出一起屏蔽
+  "$1" -t raw -C PREROUTING -p "$2" --dport "$3" ! -i lo -j DROP >/dev/null 2>&1 && return 0
+  if [ "$1" = ip6tables ]; then
+    "$1" -t raw -I PREROUTING -p "$2" --dport "$3" ! -i lo -j DROP 2>/dev/null
+  else
+    "$1" -t raw -I PREROUTING -p "$2" --dport "$3" ! -i lo -j DROP
+  fi
+}
+
+for p in $SOCKS; do
+  for t in iptables ip6tables; do drop "$t" tcp "$p"; drop "$t" udp "$p"; done
+done
+if [ -n "$SUBP" ]; then
+  for t in iptables ip6tables; do drop "$t" tcp "$SUBP"; done
+fi
+
+# 开机自动再执行一次（iptables 规则重启会丢）；顺带清掉以前手动加的同类开机行，避免重复
+if [ -x "$SELF" ]; then
+  (crontab -l 2>/dev/null | grep -v -e np-harden -e '! -i lo -j DROP'; echo "@reboot sleep 20; $SELF >/dev/null 2>&1") | crontab -
+fi
+
+echo "明文 SOCKS5 端口: ${SOCKS:-没找到（没装 5 号 SOCKS5？）}"
+echo "http 订阅端口  : ${SUBP:-没找到}"
+echo "当前拦截规则（raw 表）:"
+iptables -t raw -S PREROUTING | grep -- '-j DROP'
+NP_HARDEN_EOF
+    chmod +x "$NP_HARDEN_BIN"
+    NP_SELF="$NP_HARDEN_BIN" "$NP_HARDEN_BIN" || true
+    echo
+    info "已加固：外面连不上明文 SOCKS5 和 http 订阅；经 Reality 进来再连 SOCKS5 不受影响（AegisRoute 前置选 Reality 节点）。"
+    info "geto 打印的 http 订阅网址外面也拉不到了，链接请用菜单 8 查看。服务器重启后会自动再加固。"
+    warn "如果这台 SOCKS5 要给指纹浏览器直接连，请选 12 撤销加固。"
+}
+
+# 菜单 12：撤销端口加固
+np_unharden() {
+    local t tbl chain line n=0
+    local -a parts
+    for t in iptables ip6tables; do
+        command -v "$t" >/dev/null 2>&1 || continue
+        for tbl in raw:PREROUTING filter:INPUT; do
+            chain="${tbl#*:}"; tbl="${tbl%%:*}"
+            while IFS= read -r line; do
+                [[ -n "$line" ]] || continue
+                read -ra parts <<< "${line/-A $chain/-D $chain}"
+                "$t" -t "$tbl" "${parts[@]}" 2>/dev/null && n=$((n+1))
+            done < <("$t" -t "$tbl" -S "$chain" 2>/dev/null | grep -- '! -i lo' | grep -- '-j DROP')
+        done
+    done
+    if crontab -l 2>/dev/null | grep -q -e np-harden -e '! -i lo -j DROP'; then
+        crontab -l 2>/dev/null | grep -v -e np-harden -e '! -i lo -j DROP' | crontab - 2>/dev/null || true
+    fi
+    rm -f "$NP_HARDEN_BIN"
+    ok "已撤销端口加固（删除 $n 条规则和开机任务）：SOCKS5 和订阅端口重新对外开放"
+}
+# ======================== 增补结束 ========================
+
 banner() {
     clear 2>/dev/null || true
     local os_name ipstr
@@ -3193,6 +3384,12 @@ banner() {
     echo "管理"
     echo "  8) 查看配置 / 重新输出链接、二维码、Clash"
     echo "  9) 卸载"
+    echo
+    echo "安全"
+    echo " 10) 安全更新：关闭 MPTCP / 升级 Xray / 检查系统更新"
+    echo " 11) 端口加固：SOCKS5 和订阅端口只允许本机访问（给 AegisRoute 用）"
+    echo " 12) 撤销端口加固（SOCKS5 要给指纹浏览器直连时）"
+    echo
     echo "  0) 退出"
     echo "  关闭 SSH 后，输入 geto 可调出当前信息"
     echo
@@ -3213,6 +3410,9 @@ main_menu() {
             7) install_relay; pause ;;
             8) menu_view; pause ;;
             9) menu_uninstall; pause ;;
+            10) np_security_update; pause ;;
+            11) np_harden; pause ;;
+            12) np_unharden; pause ;;
             0) exit 0 ;;
             *) warn "无效选项"; sleep 1 ;;
         esac
