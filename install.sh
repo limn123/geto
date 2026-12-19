@@ -3203,7 +3203,18 @@ _np_xray_ver() { "$XRAY_BIN" version 2>/dev/null | head -n1 | awk '{print $2}' |
 _np_ver_ge() { [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" == "$2" ]]; }   # $1 >= $2 ?
 
 # Xray 低于 NP_MIN_XRAY 就升级到最新版：升级前备份；配置检查不过 / 起不来自动回滚；连不上 GitHub 不改动
+# 升级期间忽略 SSH 断开（SIGHUP）：网页 SSH 若也走这台代理，Xray 重启时终端会断，脚本仍会把升级 / 回滚跑完，
+# 不会把 Xray 停在半路；跑完后若终端已断开就直接退出，不在后台空转。
 np_xray_upgrade_if_old() {
+    local rc
+    trap '' HUP
+    _np_xray_upgrade_inner; rc=$?
+    trap - HUP
+    if [[ -n "${NP_TTY_CHECK-1}" ]] && ! { true >/dev/tty; } 2>/dev/null; then exit 0; fi
+    return $rc
+}
+
+_np_xray_upgrade_inner() {
     [[ -x "$XRAY_BIN" ]] || { warn "没找到 Xray，跳过（先装一个节点）"; return 0; }
     local old new bak inst was_active=0
     old="$(_np_xray_ver)"
