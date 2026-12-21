@@ -21,7 +21,7 @@ fi
 
 export PYTHONIOENCODING=utf-8
 export PYTHONUTF8=1
-NP_VERSION="1.8.16-np1"
+NP_VERSION="1.8.16-np2"
 VERSION="$NP_VERSION"
 NODE_HOME="/usr/local/nodeprotocol"
 NP_SELF_URLS=(
@@ -277,7 +277,7 @@ enable_bbr() {
 enable_net_tune() {
     mkdir -p /etc/sysctl.d
     cat > /etc/sysctl.d/99-nodeprotocol-net.conf <<'EOF'
-net.core.default.qdisc=fq
+net.core.default_qdisc=fq
 net.ipv4.tcp_slow_start_after_idle=0
 net.ipv4.tcp_mtu_probing=1
 net.ipv4.tcp_tw_reuse=1
@@ -1738,13 +1738,35 @@ make_selfsigned() {
         -subj "/CN=${cn}" -days 3650 >/dev/null 2>&1 || die "生成自签证书失败"
 }
 
+# 自签证书的 SHA-256 指纹（64 位 hex），供 v2rayN / Xray 的「固定证书」使用。
+cert_pin_sha256() {
+    local crt="$1" pin
+    [[ -r "$crt" ]] || return 1
+    pin="$(openssl x509 -in "$crt" -noout -fingerprint -sha256 2>/dev/null \
+        | sed 's/^.*=//' | tr -d ':\r\n' | tr 'a-f' 'A-F')"
+    [[ "$pin" =~ ^[0-9A-F]{64}$ ]] || return 1
+    printf '%s' "$pin"
+}
+
+# 兼容旧版元数据没有 pin_sha256 的 Hysteria2 节点：从它自己的 yaml 里找证书路径。
+hy2_cert_path() {
+    local tag="$1" conf
+    if [[ "$tag" == "hysteria2" ]]; then
+        conf="$HY2_CONF"
+    else
+        conf="/etc/hysteria/${tag}.yaml"
+    fi
+    [[ -r "$conf" ]] || return 1
+    awk '$1 == "cert:" {print $2; exit}' "$conf"
+}
+
 # ---------------- 输出 ----------------
 print_node() {
     local tag="$1"
     local f="$META_DIR/$tag.json"
     [[ -f "$f" ]] || { warn "没有找到 $tag"; return 1; }
 
-    local proto server port share clash_name
+    local proto server port share clash_name pin crt
     proto="$(load_meta "$f" protocol)"
     server="$(load_meta "$f" server)"
     port="$(load_meta "$f" port)"
@@ -1769,6 +1791,24 @@ print_node() {
     echo -e "${BOLD}分享链接${NC}"
     echo -e "${GREEN}${share}${NC}"
     echo
+    if [[ "$tag" == hysteria2* ]]; then
+        pin="$(load_meta "$f" pin_sha256)"
+        if [[ -z "$pin" ]]; then
+            crt="$(hy2_cert_path "$tag" 2>/dev/null || true)"
+            if [[ -n "$crt" ]]; then
+                pin="$(cert_pin_sha256 "$crt" 2>/dev/null || true)"
+            fi
+        fi
+        if [[ -n "$pin" ]]; then
+            echo -e "${BOLD}证书指纹（SHA-256，v2rayN「固定证书」用）${NC}"
+            echo -e "${GREEN}${pin}${NC}"
+            echo -e "  ${YELLOW}新版 Xray 已移除 allowInsecure：v2rayN 请把此值填到「固定证书 → 证书指纹（SHA-256）」，并保持「跳过证书验证」为 Off。${NC}"
+            echo
+        else
+            warn "未读到 Hysteria2 证书指纹；请确认 /etc/hysteria 配置里的 cert 路径可读"
+            echo
+        fi
+    fi
     echo -e "${BOLD}Clash Meta 一键导入${NC}"
     mkdir -p "$CLASH_DIR"
     NP_SERVER="$server" write_clash_yaml "$CLASH_DIR/$tag.yaml" "$tag"
@@ -2482,7 +2522,7 @@ EOF
 }
 
 install_hysteria2() {
-    local mode masq_in masq ip tag port password obfs name bw conf crt key listen
+    local mode masq_in masq ip tag port password obfs name bw conf crt key listen pin
     local done_tags=() first=1
     choose_install_ips || return 1
     filter_install_ips hysteria2 || return 1
@@ -2519,6 +2559,7 @@ install_hysteria2() {
             key="/etc/hysteria/${tag}.key"
         fi
         make_selfsigned "$masq" "$crt" "$key"
+        pin="$(cert_pin_sha256 "$crt")" || die "计算证书指纹失败: $crt"
         if id hysteria >/dev/null 2>&1; then
             chown hysteria:hysteria "$crt" "$key" 2>/dev/null || true
         fi
@@ -2580,7 +2621,8 @@ EOF
   "password": "$password",
   "sni": "$masq",
   "masq": "https://${masq}/",
-  "obfs": "$obfs"
+  "obfs": "$obfs",
+  "pin_sha256": "$pin"
 }
 EOF
         ok "安装完成 ${ip}:${port}  伪装 ${masq}，UDP ${port}，带宽 ${bw}"

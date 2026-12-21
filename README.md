@@ -43,9 +43,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/limn123/geto/main/install.sh
 | 菜单 11「端口加固」 | 自动找出明文 SOCKS5 端口和 http 明文订阅端口，改成只允许服务器本机访问（raw 表 PREROUTING，TCP+UDP，IPv4+IPv6）；外部连不上，经 Reality 进来再连 SOCKS5 不受影响；登记开机任务，重启后自动恢复；可重复运行。 |
 | 菜单 12「撤销端口加固」 | 删除上面的规则、开机任务和脚本。 |
 | Clash 配置补 `support-x25519mlkem768: true` | 新版 Xray 的 Reality 需要 X25519MLKEM768，mihomo / Clash Verge 不加这项会一直 `REALITY authentication failed`。所有生成 Clash 配置的地方（安装输出、订阅文件、中转）都已补上。 |
+| Hysteria2 输出证书指纹 | 安装 Hysteria2 时计算自签证书的 SHA-256（hex）写入节点元数据，安装完成输出和菜单 8 都会显示「证书指纹（SHA-256，v2rayN 固定证书用）」。旧版元数据没有该字段时，会从 `/etc/hysteria` 的 yaml 读取证书路径现场重算。新版 Xray 已移除 `allowInsecure`，v2rayN 请填这个指纹到「固定证书 → 证书指纹（SHA-256）」，并保持「跳过证书验证」为 Off。 |
+| 修复 BBR 队列规则键名 | 原脚本把 `net.core.default_qdisc` 写成 `net.core.default.qdisc`，该行不会生效；现已改正，让 BBR 配套的 `fq` 真正落地。 |
 | 网络调优时顺带关闭 MPTCP | 装任意节点时自动执行。 |
 | 已装的 Xray 太旧时自动升级 | 装新节点时如果发现已有 Xray 低于 v26.10.31，会先安全升级（带回滚）。 |
 | 自身下载地址 | 服务器上的 `geto` 命令从本仓库获取。 |
-| 版本号 | `1.8.16-np1` |
+| 版本号 | `1.8.16-np2` |
 
-上游代码中原有的逻辑未做修改。
+上游原有功能全部保留；修复了 Hysteria2 证书指纹和 fq 键名两处上游遗漏。
