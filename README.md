@@ -32,7 +32,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/limn123/geto/main/install.sh
   0) 退出
 ```
 
-**给 AegisRoute 用的服务器**：依次选 `1` → `5` → `10` → `11` → `0`（每步出现提问直接回车）。
+**给 AegisRoute 用的服务器**：依次选 `1` → `3`（可选）→ `5` → `10` → `11` → `0`（每步出现提问直接回车）。
+`3` Hysteria2 是备用前置：AegisRoute 默认用 Reality（TCP），Reality 断了自动换到 Hysteria2（UDP）。移动 / 电信晚高峰丢包多时它有时更稳，但有的地区运营商会限速 UDP；装了它记得在云服务器安全组放行对应的 **UDP** 端口。AegisRoute 2.1.6 起第一次打开有新手引导，会带着你走一遍。
 **给指纹浏览器直连 SOCKS5 的服务器**：选 `1` → `5` → `10` → `0`，**不要**选 11。
 
 ## 相对上游的改动
@@ -44,10 +45,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/limn123/geto/main/install.sh
 | 菜单 12「撤销端口加固」 | 删除上面的规则、开机任务和脚本。 |
 | Clash 配置补 `support-x25519mlkem768: true` | 新版 Xray 的 Reality 需要 X25519MLKEM768，mihomo / Clash Verge 不加这项会一直 `REALITY authentication failed`。所有生成 Clash 配置的地方（安装输出、订阅文件、中转）都已补上。 |
 | Hysteria2 输出证书指纹 | 安装 Hysteria2 时计算自签证书的 SHA-256（hex）写入节点元数据，安装完成输出和菜单 8 都会显示「证书指纹（SHA-256，v2rayN 固定证书用）」。旧版元数据没有该字段时，会从 `/etc/hysteria` 的 yaml 读取证书路径现场重算。新版 Xray 已移除 `allowInsecure`，v2rayN 请填这个指纹到「固定证书 → 证书指纹（SHA-256）」，并保持「跳过证书验证」为 Off。 |
+| Hysteria2 分享链接带证书指纹 | `hysteria2://` 链接追加 `pinSHA256=<指纹>`（Hysteria 官方链接格式）。AegisRoute 等支持的客户端导入后按指纹校验自签证书，不再需要跳过证书验证；不认识这个参数的客户端会忽略它，原有的 `insecure=1` 保留。旧节点同样从证书现场重算。 |
 | 修复 BBR 队列规则键名 | 原脚本把 `net.core.default_qdisc` 写成 `net.core.default.qdisc`，该行不会生效；现已改正，让 BBR 配套的 `fq` 真正落地。 |
 | 网络调优时顺带关闭 MPTCP | 装任意节点时自动执行。 |
 | 已装的 Xray 太旧时自动升级 | 装新节点时如果发现已有 Xray 低于 v26.10.31，会先安全升级（带回滚）。 |
 | 自身下载地址 | 服务器上的 `geto` 命令从本仓库获取。 |
-| 版本号 | `1.8.16-np2` |
+| 版本号 | `1.8.16-np3` |
 
 上游原有功能全部保留；修复了 Hysteria2 证书指纹和 fq 键名两处上游遗漏。

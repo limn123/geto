@@ -21,7 +21,7 @@ fi
 
 export PYTHONIOENCODING=utf-8
 export PYTHONUTF8=1
-NP_VERSION="1.8.16-np2"
+NP_VERSION="1.8.16-np3"
 VERSION="$NP_VERSION"
 NODE_HOME="/usr/local/nodeprotocol"
 NP_SELF_URLS=(
@@ -1760,6 +1760,19 @@ hy2_cert_path() {
     awk '$1 == "cert:" {print $2; exit}' "$conf"
 }
 
+# Hysteria2 节点的证书指纹：优先读元数据，旧版元数据没有就从证书现场重算；都拿不到输出空。
+hy2_pin_for() {
+    local tag="$1" f="$2" pin crt
+    pin="$(load_meta "$f" pin_sha256)"
+    if [[ -z "$pin" ]]; then
+        crt="$(hy2_cert_path "$tag" 2>/dev/null || true)"
+        if [[ -n "$crt" ]]; then
+            pin="$(cert_pin_sha256 "$crt" 2>/dev/null || true)"
+        fi
+    fi
+    printf '%s' "$pin"
+}
+
 # ---------------- 输出 ----------------
 print_node() {
     local tag="$1"
@@ -1792,13 +1805,7 @@ print_node() {
     echo -e "${GREEN}${share}${NC}"
     echo
     if [[ "$tag" == hysteria2* ]]; then
-        pin="$(load_meta "$f" pin_sha256)"
-        if [[ -z "$pin" ]]; then
-            crt="$(hy2_cert_path "$tag" 2>/dev/null || true)"
-            if [[ -n "$crt" ]]; then
-                pin="$(cert_pin_sha256 "$crt" 2>/dev/null || true)"
-            fi
-        fi
+        pin="$(hy2_pin_for "$tag" "$f")"
         if [[ -n "$pin" ]]; then
             echo -e "${BOLD}证书指纹（SHA-256，v2rayN「固定证书」用）${NC}"
             echo -e "${GREEN}${pin}${NC}"
@@ -2153,8 +2160,11 @@ build_share() {
             ;;
         hysteria2*)
             password="$(load_meta "$f" password)"; sni="$(load_meta "$f" sni)"
-            local obfs; obfs="$(load_meta "$f" obfs)"
-            echo "hysteria2://${password}@${server}:${port}/?insecure=1&sni=$(urlenc "$sni")&obfs=salamander&obfs-password=$(urlenc "$obfs")#$(urlenc "$name")"
+            local obfs pin pinq=""; obfs="$(load_meta "$f" obfs)"
+            # 带上证书指纹（Hysteria 官方链接格式的 pinSHA256）：支持的客户端按指纹校验自签证书，不支持的会忽略
+            pin="$(hy2_pin_for "$tag" "$f")"
+            [[ -n "$pin" ]] && pinq="&pinSHA256=${pin}"
+            echo "hysteria2://${password}@${server}:${port}/?insecure=1&sni=$(urlenc "$sni")&obfs=salamander&obfs-password=$(urlenc "$obfs")${pinq}#$(urlenc "$name")"
             ;;
         vmess-ws*)
             uuid="$(load_meta "$f" uuid)"
