@@ -2,7 +2,7 @@
 # NodeProtocol v1.8.16
 # Ubuntu / Debian / CentOS 一键节点（IP 直连，无域名/CDN）
 #
-#   bash <(curl -fsSL https://raw.githubusercontent.com/limn123/geto/main/install.sh)
+#   bash <(curl -fsL https://raw.githubusercontent.com/limn123/geto/main/install.sh || curl -fsSL https://cdn.jsdelivr.net/gh/limn123/geto@main/install.sh)
 #   （fork 自 xiajin88/geto，增补：安全更新 / 端口加固 / Clash 配置补 mlkem）
 #   装好后: geto
 #
@@ -21,13 +21,21 @@ fi
 
 export PYTHONIOENCODING=utf-8
 export PYTHONUTF8=1
-NP_VERSION="1.8.16-np4"
+NP_VERSION="1.8.16-np5"
 VERSION="$NP_VERSION"
 NODE_HOME="/usr/local/nodeprotocol"
+# raw.githubusercontent.com 的 CDN 节点没缓存又回源繁忙时会报 503（Backend.max_conn reached），
+# github.com/.../raw/... 也是跳到它，所以备用地址要换线路：GitHub API、jsDelivr。
+NP_GH_RAW="Accept: application/vnd.github.raw"   # 让 GitHub API 直接返回文件内容；其他地址会忽略
 NP_SELF_URLS=(
     "https://raw.githubusercontent.com/limn123/geto/main/install.sh"
+    "https://api.github.com/repos/limn123/geto/contents/install.sh"
     "https://cdn.jsdelivr.net/gh/limn123/geto@main/install.sh"
-    "https://github.com/limn123/geto/raw/main/install.sh"
+)
+NP_XRAY_INST_URLS=(
+    "https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh"
+    "https://api.github.com/repos/XTLS/Xray-install/contents/install-release.sh"
+    "https://cdn.jsdelivr.net/gh/XTLS/Xray-install@main/install-release.sh"
 )
 META_DIR="$NODE_HOME/meta"
 CLASH_DIR="$NODE_HOME/clash"
@@ -250,7 +258,7 @@ persist_self() {
     if ! _np_is_self_script "$dest" || { [[ ! -f "$src" ]] && ! _np_ver_ge "$old" "$NP_VERSION"; }; then
         tmp="$(mktemp 2>/dev/null || echo /tmp/np-self.$$)"
         for url in "${NP_SELF_URLS[@]}"; do
-            if curl -fsSL --max-time 30 "$url" -o "$tmp" 2>/dev/null && _np_is_self_script "$tmp"; then
+            if curl -fsSL --max-time 30 -H "$NP_GH_RAW" "$url" -o "$tmp" 2>/dev/null && _np_is_self_script "$tmp"; then
                 # 更新已有的 geto：下载到的不能比正在运行的旧（CDN 可能有缓存），语法也要完整
                 if _np_is_self_script "$dest"; then
                     _np_ver_ge "$(_np_file_ver "$tmp")" "$NP_VERSION" && bash -n "$tmp" 2>/dev/null || continue
@@ -1079,7 +1087,19 @@ sys.stdout.buffer.write((str(v)+"\n").encode("utf-8"))
 }
 
 # ---------------- Xray ----------------
+# 输出 Xray 官方安装脚本的内容；一个地址不通就换下一个，全不通返回 1
+np_xray_installer() {
+    local url s
+    for url in "${NP_XRAY_INST_URLS[@]}"; do
+        s="$(curl -fsSL --max-time 30 -H "$NP_GH_RAW" "$url" 2>/dev/null)" && [[ -n "$s" ]] || continue
+        printf '%s\n' "$s"
+        return 0
+    done
+    return 1
+}
+
 install_xray() {
+    local inst
     mkdir -p /var/log/xray
     touch /var/log/xray/access.log /var/log/xray/error.log 2>/dev/null || true
     chown nobody:nobody /var/log/xray /var/log/xray/access.log /var/log/xray/error.log 2>/dev/null || true
@@ -1089,7 +1109,8 @@ install_xray() {
         return 0
     fi
     echo "======== 正在安装 Xray，下方滚动输出属于正常，请等待 ========"
-    bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install || \
+    inst="$(np_xray_installer)" || die "下载 Xray 官方安装脚本失败（几个地址都连不上），稍后再试"
+    bash -c "$inst" @ install || \
         die "Xray 安装失败（请确认服务器能访问 GitHub）"
     [[ -x "$XRAY_BIN" ]] || die "Xray 安装后未找到二进制"
     ok "Xray 安装完成"
@@ -3175,7 +3196,7 @@ uninstall_programs() {
 
     systemctl stop xray >/dev/null 2>&1 || true
     systemctl disable xray >/dev/null 2>&1 || true
-    if curl -fsSL --max-time 20 https://github.com/XTLS/Xray-install/raw/main/install-release.sh >/tmp/np-xray-uninst.sh 2>/dev/null; then
+    if np_xray_installer >/tmp/np-xray-uninst.sh 2>/dev/null; then
         bash /tmp/np-xray-uninst.sh remove >/dev/null 2>&1 || true
         rm -f /tmp/np-xray-uninst.sh
     fi
@@ -3288,7 +3309,7 @@ _np_xray_upgrade_inner() {
         return 0
     fi
     warn "Xray v${old:-未知} 低于 v$NP_MIN_XRAY（官方紧急安全修复版），开始升级（代理会断几秒）"
-    inst="$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh 2>/dev/null)"
+    inst="$(np_xray_installer)"
     if [[ -z "$inst" ]]; then
         warn "下载 Xray 官方安装脚本失败（连不上 GitHub？），没有做任何改动，稍后再试"
         return 1

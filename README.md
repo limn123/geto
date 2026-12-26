@@ -5,8 +5,10 @@ Fork 自 [xiajin88/geto](https://github.com/xiajin88/geto)（NodeProtocol v1.8.1
 ## 一键运行（root）
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/limn123/geto/main/install.sh)
+bash <(curl -fsL https://raw.githubusercontent.com/limn123/geto/main/install.sh || curl -fsSL https://cdn.jsdelivr.net/gh/limn123/geto@main/install.sh)
 ```
+
+前一个地址报 503 时自动改用后一个（jsDelivr）。503 是 GitHub 的 CDN 节点繁忙（`Backend.max_conn reached`），不是脚本的问题。
 
 装好后关掉 SSH 再登录，输入 `geto` 可再次调出菜单。
 
@@ -51,6 +53,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/limn123/geto/main/install.sh
 | 已装的 Xray 太旧时自动升级 | 装新节点时如果发现已有 Xray 低于 v26.10.31，会先安全升级（带回滚）。 |
 | 自身下载地址 | 服务器上的 `geto` 命令从本仓库获取。 |
 | 重跑安装命令会更新 `geto` | 上游装过一次后就不再更新服务器上保存的 `geto`；现在重跑一键命令时，保存的版本比较旧就换成新版，下载失败则保留旧版并在菜单上提示。 |
-| 版本号 | `1.8.16-np4` |
+| GitHub 报 503 时自动换线路 | 下载脚本自身和 Xray 官方安装脚本时，依次试 raw.githubusercontent.com、GitHub API、jsDelivr。上游只走 raw，遇到 503 就装不上 Xray。 |
+| 版本号 | `1.8.16-np5` |
 
 上游原有功能全部保留；修复了 Hysteria2 证书指纹和 fq 键名两处上游遗漏。
