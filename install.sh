@@ -21,7 +21,7 @@ fi
 
 export PYTHONIOENCODING=utf-8
 export PYTHONUTF8=1
-NP_VERSION="1.8.16-np6"
+NP_VERSION="1.8.16-np7"
 VERSION="$NP_VERSION"
 NODE_HOME="/usr/local/nodeprotocol"
 # raw.githubusercontent.com 的 CDN 节点没缓存又回源繁忙时会报 503（Backend.max_conn reached），
@@ -3573,25 +3573,24 @@ banner() {
     echo " IP：${ipstr}"
     [[ -z "${NP_SELF_NOTE:-}" ]] || warn "$NP_SELF_NOTE"
     echo "=================================================="
-    echo -e "\n${BOLD}常用节点（可以都装，互不影响）${NC}"
-    echo "  1) VLESS + TCP + Reality + Vision   最通用，Hysteria2 连不上时换它"
-    echo "  3) Hysteria2（UDP）                 平时主用，晚高峰更稳"
-    echo "  5) SOCKS5 明文 + 账号密码           给指纹浏览器用，不加密"
-    echo -e "\n${BOLD}其他节点（一般不用装）${NC}"
+    echo -e "\n${BOLD}节点（可以都装，互不影响）${NC}"
+    echo "  1) VLESS + TCP + Reality + Vision   推荐，最通用，3 号连不上时换它"
     echo "  2) VLESS + XHTTP + Reality          1 号连不好时可以试试"
-    echo "  4) Shadowsocks 2022                 简单轻量，伪装不如 Reality"
+    echo "  3) Hysteria2                        推荐，平时主用，晚高峰更稳（走 UDP）"
+    echo "  4) Shadowsocks 2022                 简单轻量，伪装不如 1 号"
+    echo "  5) SOCKS5                           明文 + 账号密码，给指纹浏览器用"
     echo "  6) VMess + WS                       老协议，容易被封"
     echo -e "\n${BOLD}中转${NC}"
-    echo "  7) 添加中转      流量先到这台，再转到另一台"
+    echo "  7) 添加中转    流量先到这台，再转到另一台"
     echo -e "\n${BOLD}管理${NC}"
-    echo "  8) 查看节点      看链接、二维码、Clash 配置"
-    echo "  9) 卸载          删一个节点，或全部删掉"
+    echo "  8) 查看节点    看链接、二维码、Clash 配置"
+    echo "  9) 卸载节点    删一个节点，或全部删掉"
     echo -e "\n${BOLD}安全${NC}"
-    echo " 10) 安全更新      修漏洞、开自动重启，装完选一次"
-    echo " 11) 端口加固      SOCKS5 只能经加密节点使用，外面连不上"
-    echo " 12) 撤销加固      指纹浏览器要直连 SOCKS5 时选"
+    echo " 10) 安全更新    修漏洞、开自动重启，装完选一次"
+    echo " 11) 端口加固    SOCKS5 只能经加密节点使用，外面连不上"
+    echo " 12) 撤销加固    指纹浏览器要直连 SOCKS5 时选"
     echo
-    echo "  0) 退出          下次输入 geto 再打开"
+    echo "  0) 退出菜单    下次输入 geto 再打开"
     echo
     echo "第一次装，一般依次选：1 → 3 → 10"
     echo
