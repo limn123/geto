@@ -21,7 +21,7 @@ fi
 
 export PYTHONIOENCODING=utf-8
 export PYTHONUTF8=1
-NP_VERSION="1.8.16-np3"
+NP_VERSION="1.8.16-np4"
 VERSION="$NP_VERSION"
 NODE_HOME="/usr/local/nodeprotocol"
 NP_SELF_URLS=(
@@ -227,12 +227,17 @@ _np_is_self_script() {
     grep -q 'main_menu()' "$f" 2>/dev/null || return 1
 }
 
+# 读脚本文件里的版本号（取不到输出空）
+_np_file_ver() { sed -n 's/^NP_VERSION="\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -n1; }
+
+# 把脚本保存成 geto 命令。重跑安装命令时，已保存的版本比正在运行的旧就更新（按 NP_VERSION 比较，改脚本要记得加版本号）。
 persist_self() {
     mkdir -p "$NODE_HOME"
     local dest="$NODE_HOME/install.sh"
     local src="${BASH_SOURCE[0]:-}"
-    local src_real dest_real tmp url
+    local src_real dest_real tmp url old=""
 
+    NP_SELF_NOTE=""
     dest_real="$(_np_realpath "$dest")"
     if [[ -n "$src" && -f "$src" && -s "$src" ]]; then
         src_real="$(_np_realpath "$src")"
@@ -241,15 +246,23 @@ persist_self() {
         fi
     fi
 
-    if ! _np_is_self_script "$dest"; then
+    _np_is_self_script "$dest" && old="$(_np_file_ver "$dest")"
+    if ! _np_is_self_script "$dest" || { [[ ! -f "$src" ]] && ! _np_ver_ge "$old" "$NP_VERSION"; }; then
         tmp="$(mktemp 2>/dev/null || echo /tmp/np-self.$$)"
         for url in "${NP_SELF_URLS[@]}"; do
             if curl -fsSL --max-time 30 "$url" -o "$tmp" 2>/dev/null && _np_is_self_script "$tmp"; then
-                cp -f "$tmp" "$dest"
-                break
+                # 更新已有的 geto：下载到的不能比正在运行的旧（CDN 可能有缓存），语法也要完整
+                if _np_is_self_script "$dest"; then
+                    _np_ver_ge "$(_np_file_ver "$tmp")" "$NP_VERSION" && bash -n "$tmp" 2>/dev/null || continue
+                fi
+                # 先写到旁边再改名，中途失败不会弄坏原来的 geto
+                cp -f "$tmp" "$dest.new" && mv -f "$dest.new" "$dest" && break
             fi
         done
-        rm -f "$tmp"
+        rm -f "$tmp" "$dest.new"
+        if [[ -n "$old" ]] && ! _np_ver_ge "$(_np_file_ver "$dest")" "$NP_VERSION"; then
+            NP_SELF_NOTE="geto 命令还是旧版 v$old（新版下载失败），稍后重新执行安装命令即可更新"
+        fi
     fi
 
     if _np_is_self_script "$dest"; then
@@ -3432,6 +3445,7 @@ banner() {
     echo "服务器IP：${ipstr}"
     echo "--------------------------------------------------"
     echo "当前geto版本：v${NP_VERSION}"
+    [[ -z "${NP_SELF_NOTE:-}" ]] || warn "$NP_SELF_NOTE"
     echo "--------------------------------------------------"
     echo "安装（可共存，一次装一种）"
     echo "  1) VLESS + TCP + Reality + Vision     直连（最推荐）"
