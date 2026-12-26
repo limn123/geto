@@ -21,7 +21,7 @@ fi
 
 export PYTHONIOENCODING=utf-8
 export PYTHONUTF8=1
-NP_VERSION="1.8.16-np5"
+NP_VERSION="1.8.16-np6"
 VERSION="$NP_VERSION"
 NODE_HOME="/usr/local/nodeprotocol"
 # raw.githubusercontent.com 的 CDN 节点没缓存又回源繁忙时会报 503（Backend.max_conn reached），
@@ -1696,6 +1696,7 @@ install_hy2_bin() {
 }
 
 hy2_restart() {
+    np_hy2_autorestart
     systemctl enable hysteria-server.service >/dev/null 2>&1 || true
     systemctl restart hysteria-server.service
     sleep 1
@@ -2348,6 +2349,7 @@ list_installed_tags() {
 prepare_common() {
     persist_self
     install_deps
+    np_maintain_setup quiet
     enable_bbr
     enable_net_tune
 }
@@ -2818,7 +2820,7 @@ EOF
     print_nodes_with_sep "${done_tags[@]}"
     run_speedtest
     echo
-    info "这台 SOCKS5 如果是给 AegisRoute 用（经 Reality 前置）：回菜单选 11 端口加固；给指纹浏览器直连则不要加固。"
+    info "这个 SOCKS5 如果只经 Reality / Hysteria2 使用：回菜单选 11 端口加固；要给指纹浏览器直连则不要加固。"
 }
 
 install_vmess_ws() {
@@ -3191,6 +3193,9 @@ uninstall_programs() {
     systemctl stop hysteria-server >/dev/null 2>&1 || true
     systemctl disable hysteria-server >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/hysteria-server.service /etc/systemd/system/hysteria-server@.service
+    rm -rf "$NP_HY2_DROPIN"
+    systemctl disable --now np-maintain.timer >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/np-maintain.timer /etc/systemd/system/np-maintain.service "$NP_MAINTAIN_BIN"
     rm -rf /etc/hysteria
     rm -f /usr/local/bin/hysteria /usr/bin/hysteria
 
@@ -3263,11 +3268,13 @@ menu_uninstall() {
     fi
 }
 
-# ======================== 以下为 limn123/geto 增补：安全更新 / 端口加固 ========================
+# ======================== 以下为 limn123/geto 增补：安全更新 / 端口加固 / 稳定性 ========================
 # 上游：https://github.com/xiajin88/geto （本 fork 在其基础上增补，原有功能未改动）
 NP_MIN_XRAY="26.10.31"            # Xray 官方紧急安全修复版（2026-10 Linux 内核 IPv4 MPTCP 远程提权漏洞）
 NP_HARDEN_BIN="/usr/local/sbin/np-harden.sh"
 NP_MPTCP_CONF="/etc/sysctl.d/99-np-no-mptcp.conf"
+NP_MAINTAIN_BIN="/usr/local/sbin/np-maintain.sh"
+NP_HY2_DROPIN="/etc/systemd/system/hysteria-server.service.d"
 
 # 关闭内核 MPTCP（重启后也保持关闭）；参数 quiet 时成功不输出
 np_disable_mptcp() {
@@ -3282,6 +3289,98 @@ np_disable_mptcp() {
         fi
     else
         [[ "${1:-}" == quiet ]] || ok "这台服务器的内核没有 MPTCP，不受影响"
+    fi
+}
+
+# Hysteria2 官方服务文件没有自动重启，崩溃后会一直停着；用 drop-in 补上，官方脚本升级时不会覆盖它。
+# 只重新加载 systemd 配置，不会重启正在运行的 Hysteria2。
+np_hy2_autorestart() {
+    mkdir -p "$NP_HY2_DROPIN"
+    printf '[Service]\nRestart=on-failure\nRestartSec=3s\n' > "$NP_HY2_DROPIN/np-restart.conf"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
+# 后台维护（systemd 定时器：开机 15 秒后一次，之后每小时一次）：
+# 开机后补一次节点端口的 iptables 放行规则（规则重启会丢）；Xray 日志太大就只留最后一段。
+# 参数 quiet 时成功不输出
+np_maintain_setup() {
+    mkdir -p "$(dirname "$NP_MAINTAIN_BIN")"
+    cat > "$NP_MAINTAIN_BIN" <<'NP_MAINTAIN_EOF'
+#!/bin/sh
+# np-maintain.sh —— geto 的后台维护，由 np-maintain.timer 定时运行，不会重启任何节点
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+NODE=/usr/local/nodeprotocol
+LOGS=/var/log/xray
+MARK=/run/np-ports.done        # /run 重启后清空，所以每次开机只补一次；平时手动删掉的规则不会被加回来
+MAX=$((20 * 1024 * 1024))      # 单个日志超过 20MB 就清理
+KEEP=$((5 * 1024 * 1024))      # 清理后保留最后 5MB
+
+if [ ! -e "$MARK" ] && command -v iptables >/dev/null 2>&1; then
+  python3 - "$NODE" <<'PY' | while read -r port proto; do
+import glob, json, os, sys
+d = sys.argv[1]
+for f in sorted(glob.glob(d + "/meta/*.json")) + [d + "/sub.json"]:
+    try:
+        m = json.load(open(f, encoding="utf-8"))
+        port = int(m.get("port") or 0)
+    except Exception:
+        continue
+    if not 0 < port < 65536:
+        continue
+    tag = os.path.basename(f)
+    if tag.startswith("hysteria2"):
+        protos = ["udp"]
+    elif tag.startswith(("ss2022", "socks5")) or m.get("kind") == "dokodemo":
+        protos = ["tcp", "udp"]
+    else:
+        protos = ["tcp"]
+    for p in protos:
+        print(port, p)
+PY
+    iptables -w -C INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null ||
+      iptables -w -I INPUT -p "$proto" --dport "$port" -j ACCEPT
+  done
+  : > "$MARK"
+fi
+
+# Xray 用追加方式写日志，原地截短即可，不用重启它
+for f in "$LOGS"/*.log; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  [ "$(wc -c < "$f")" -gt "$MAX" ] || continue
+  tmp=$(mktemp) || exit 1
+  tail -c "$KEEP" "$f" > "$tmp" && cat "$tmp" > "$f"
+  rm -f "$tmp"
+done
+NP_MAINTAIN_EOF
+    chmod +x "$NP_MAINTAIN_BIN"
+    cat > /etc/systemd/system/np-maintain.service <<EOF
+[Unit]
+Description=geto maintenance: reopen node ports after boot, cap Xray logs
+After=network.target netfilter-persistent.service iptables.service ufw.service firewalld.service
+
+[Service]
+Type=oneshot
+ExecStart=$NP_MAINTAIN_BIN
+EOF
+    cat > /etc/systemd/system/np-maintain.timer <<'EOF'
+[Unit]
+Description=Run geto maintenance after boot and hourly
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=1h
+# 默认精度是 1 分钟，开机后端口会晚放行
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now np-maintain.timer >/dev/null 2>&1 || true
+    if systemctl is-active --quiet np-maintain.timer; then
+        [[ "${1:-}" == quiet ]] || ok "服务器重启后自动放行节点端口；Xray 日志超过 20MB 自动清理"
+    else
+        warn "后台维护没能启动：systemctl status np-maintain.timer"
     fi
 }
 
@@ -3352,11 +3451,18 @@ _np_xray_upgrade_inner() {
 
 # 菜单 10：安全更新
 np_security_update() {
-    echo "== 1/3 关闭内核 MPTCP"
+    echo "== 1/4 关闭内核 MPTCP"
     np_disable_mptcp
-    echo "== 2/3 检查 Xray 版本（要求 ≥ v$NP_MIN_XRAY）"
+    echo "== 2/4 稳定性设置（不会重启节点）"
+    if [[ -f /etc/systemd/system/hysteria-server.service ]]; then
+        np_hy2_autorestart
+        ok "Hysteria2 崩溃后会自动重启"
+    fi
+    np_maintain_setup
+    # 放在稳定性设置之后：升级会重启 Xray，SSH 若走这台代理会断开，后面的步骤可能不再执行
+    echo "== 3/4 检查 Xray 版本（要求 ≥ v$NP_MIN_XRAY）"
     np_xray_upgrade_if_old || true
-    echo "== 3/3 检查系统更新"
+    echo "== 4/4 检查系统更新"
     echo "  当前内核：$(uname -r)"
     local n=0
     if command -v apt >/dev/null 2>&1; then
@@ -3381,7 +3487,7 @@ np_harden() {
 # np-harden.sh —— geto 装完「1) Reality」和「5) SOCKS5」后的一键加固
 # 作用：把「明文 SOCKS5 端口」和「http 明文订阅端口」改成只允许服务器本机访问。
 #   - 外部（包括防火墙探测）连不上这两个端口；
-#   - 经 Reality（加密）进到服务器、再在本机连 SOCKS5 不受影响（AegisRoute 的「前置 = Reality」就是这样走的）。
+#   - 经 Reality（加密）进到服务器、再在本机连 SOCKS5 不受影响。
 # 端口自动识别：SOCKS5 端口读 xray 配置，订阅端口读 geto 的 sub.json；每台服务器不同也没关系。
 # 规则放在 raw 表 PREROUTING（比 geto 自己加的 INPUT 放行规则更早生效，以后再跑 geto 也顶不掉）。
 # 可重复运行；会登记开机任务，服务器重启后自动再加一次。
@@ -3426,7 +3532,7 @@ NP_HARDEN_EOF
     chmod +x "$NP_HARDEN_BIN"
     NP_SELF="$NP_HARDEN_BIN" "$NP_HARDEN_BIN" || true
     echo
-    info "已加固：外面连不上明文 SOCKS5 和 http 订阅；经 Reality 进来再连 SOCKS5 不受影响（AegisRoute 前置选 Reality 节点）。"
+    info "已加固：外面连不上明文 SOCKS5 和 http 订阅；经 Reality / Hysteria2 进来再连 SOCKS5 不受影响。"
     info "geto 打印的 http 订阅网址外面也拉不到了，链接请用菜单 8 查看。服务器重启后会自动再加固。"
     warn "如果这台 SOCKS5 要给指纹浏览器直接连，请选 12 撤销加固。"
 }
@@ -3461,35 +3567,33 @@ banner() {
     collect_public_ips
     ipstr="$(printf '%s、' "${PUBLIC_IPS[@]}")"
     ipstr="${ipstr%、}"
-    echo "当前检测到信息"
-    echo "操作系统：${os_name}"
-    echo "服务器IP：${ipstr}"
-    echo "--------------------------------------------------"
-    echo "当前geto版本：v${NP_VERSION}"
+    echo "=================================================="
+    echo " geto v${NP_VERSION}"
+    echo " 系统：${os_name}"
+    echo " IP：${ipstr}"
     [[ -z "${NP_SELF_NOTE:-}" ]] || warn "$NP_SELF_NOTE"
-    echo "--------------------------------------------------"
-    echo "安装（可共存，一次装一种）"
-    echo "  1) VLESS + TCP + Reality + Vision     直连（最推荐）"
-    echo "  2) VLESS + XHTTP + Reality            直连（新传输）"
-    echo "  3) Hysteria2                          UDP 加速"
-    echo "  4) Shadowsocks 2022                   轻量"
-    echo "  5) SOCKS5 明文 + 账号密码             指纹浏览器"
-    echo "  6) VMess + WS                         直连（抗墙弱）"
+    echo "=================================================="
+    echo -e "\n${BOLD}常用节点（可以都装，互不影响）${NC}"
+    echo "  1) VLESS + TCP + Reality + Vision   最通用，Hysteria2 连不上时换它"
+    echo "  3) Hysteria2（UDP）                 平时主用，晚高峰更稳"
+    echo "  5) SOCKS5 明文 + 账号密码           给指纹浏览器用，不加密"
+    echo -e "\n${BOLD}其他节点（一般不用装）${NC}"
+    echo "  2) VLESS + XHTTP + Reality          1 号连不好时可以试试"
+    echo "  4) Shadowsocks 2022                 简单轻量，伪装不如 Reality"
+    echo "  6) VMess + WS                       老协议，容易被封"
+    echo -e "\n${BOLD}中转${NC}"
+    echo "  7) 添加中转      流量先到这台，再转到另一台"
+    echo -e "\n${BOLD}管理${NC}"
+    echo "  8) 查看节点      看链接、二维码、Clash 配置"
+    echo "  9) 卸载          删一个节点，或全部删掉"
+    echo -e "\n${BOLD}安全${NC}"
+    echo " 10) 安全更新      修漏洞、开自动重启，装完选一次"
+    echo " 11) 端口加固      SOCKS5 只能经加密节点使用，外面连不上"
+    echo " 12) 撤销加固      指纹浏览器要直连 SOCKS5 时选"
     echo
-    echo "中转"
-    echo "  7) 添加中转（粘贴节点链接）"
+    echo "  0) 退出          下次输入 geto 再打开"
     echo
-    echo "管理"
-    echo "  8) 查看配置 / 重新输出链接、二维码、Clash"
-    echo "  9) 卸载"
-    echo
-    echo "安全"
-    echo " 10) 安全更新：关闭 MPTCP / 升级 Xray / 检查系统更新"
-    echo " 11) 端口加固：SOCKS5 和订阅端口只允许本机访问（给 AegisRoute 用）"
-    echo " 12) 撤销端口加固（SOCKS5 要给指纹浏览器直连时）"
-    echo
-    echo "  0) 退出"
-    echo "  关闭 SSH 后，输入 geto 可调出当前信息"
+    echo "第一次装，一般依次选：1 → 3 → 10"
     echo
 }
 
